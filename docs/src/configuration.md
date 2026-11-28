@@ -75,10 +75,12 @@ segment set or install/update Shanty on another host.
 
 ### Status observation snapshots
 
-Inbox, crew, task/anchor, governor and activity status reads refresh at most once
-per 300 seconds for each command, executable and routing scope. Concurrent tmux
-renders share a nonblocking refresh lock. Failed attempts also back off for 300
-seconds; they retain the last successful observation. A retained observation past
+Crew roster, crew count and governor status reads refresh at most once per 900
+seconds; inbox, task/anchor and agent activity reads retain a 300-second limit.
+These limits apply per command, executable and routing scope. Concurrent tmux
+renders share a nonblocking refresh lock. Failed attempts back off for the same
+command-specific interval and retain the last successful observation. Regardless
+of the refresh interval, a retained observation past
 300 seconds is marked `STALE`; one older than 30 minutes, or a missing observation,
 is marked `UNKNOWN`. Even an empty stale result shows its marker. Cache or lock
 failures never trigger an uncapped read. `SHANTY_SEG_NOCACHE` therefore makes these
