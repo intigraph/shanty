@@ -47,9 +47,10 @@ const StatusRightLength = 200
 // those read the shared Quipu store, once per attached client per tick. At 5s
 // one host's status bar issued ~53 Quipu queries a minute, about a fifth of the
 // store's busy time and a third of its 408s in a measured window (aegis-3a99.1).
-// The plate/crew reads are cached for 60s (stread.SlowTTL); 15s keeps the
-// cheap segments lively without re-asking st for unchanged answers.
-const StatusInterval = 15
+// A 120s refresh bounds background store load across attached clients. Keep
+// this in the generated configuration so new servers and config reloads retain
+// the same limit rather than restoring a more frequent polling interval.
+const StatusInterval = 120
 
 // RenderStatusBar generates tmux status bar configuration.
 // All segments are rendered by calling `shanty seg <name>` at status-interval.
