@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Fleet roster, crew count and governor display refreshes back off for fifteen
+  minutes, while observations older than five minutes remain explicitly STALE.
+  Inbox, anchor and agent activity keep their five-minute refresh interval.
 - Status segments share a single-flight, five-minute observation snapshot,
   retain explicitly stale data during failed refreshes, and show UNKNOWN when
   no bounded observation exists. Interactive readers keep their own freshness.

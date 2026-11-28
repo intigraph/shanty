@@ -8,9 +8,13 @@ import (
 	"time"
 )
 
-// DisplaySnapshotTTL bounds display refreshes, including failed attempts.
+// DisplaySnapshotTTL bounds per-agent display refreshes and observation freshness.
 // This is an observation cache, never an authorization or admission cache.
 const DisplaySnapshotTTL = 300 * time.Second
+
+// FleetDisplaySnapshotTTL bounds fleet display refreshes, including failures.
+// Observations still become visibly STALE after DisplaySnapshotTTL.
+const FleetDisplaySnapshotTTL = 900 * time.Second
 const displayMaxAge = 30 * time.Minute
 
 var displaySnapshots bool
@@ -47,6 +51,13 @@ func expensiveDisplayRead(args []string) bool {
 		return len(args) == 3 && args[2] == "--json"
 	}
 	return false
+}
+
+func displayRefreshTTL(args []string) time.Duration {
+	if len(args) > 0 && args[0] == "crew" {
+		return FleetDisplaySnapshotTTL
+	}
+	return DisplaySnapshotTTL
 }
 
 type displaySnapshot struct {
@@ -105,11 +116,12 @@ func runDisplaySnapshot(args []string) (string, error) {
 	if os.MkdirAll(cacheDir(), 0700) != nil {
 		return unknown()
 	}
+	refreshTTL := displayRefreshTTL(args)
 	value := readDisplaySnapshot(path)
 	if value.Attempted.After(time.Now()) {
 		return unknown()
 	}
-	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < DisplaySnapshotTTL {
+	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < refreshTTL {
 		return displayAnswer(value)
 	}
 	unlock, err := inboxLock(path + ".lock")
@@ -121,7 +133,7 @@ func runDisplaySnapshot(args []string) (string, error) {
 	if value.Attempted.After(time.Now()) {
 		return unknown()
 	}
-	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < DisplaySnapshotTTL {
+	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < refreshTTL {
 		return displayAnswer(value)
 	}
 	// Persist admission BEFORE spawning: crashes and failed refreshes must not

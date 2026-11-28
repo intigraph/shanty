@@ -156,7 +156,7 @@ func TestDisplaySnapshotBusyAndUnavailableNeverBypassCap(t *testing.T) {
 	}
 	p := snapshotPath(t, args)
 	v := readDisplaySnapshot(p)
-	v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+	v.Observed = time.Now().Add(-FleetDisplaySnapshotTTL - time.Second)
 	v.Attempted = v.Observed
 	putSnapshot(t, p, v)
 	release, err := inboxLock(p + ".lock")
@@ -186,5 +186,68 @@ func TestDisplaySnapshotBusyAndUnavailableNeverBypassCap(t *testing.T) {
 	}
 	if callCount(t, calls) != 1 {
 		t.Fatal("uncached display command ran")
+	}
+}
+
+func TestDisplayFleetRefreshRetainsFiveMinuteStaleMarker(t *testing.T) {
+	for _, args := range [][]string{{"crew"}, {"crew", "--count"}, {"crew", "--governor", "--json"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			_, calls := inboxFixture(t)
+			restore := BeginDisplaySnapshots()
+			defer restore()
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+			p := snapshotPath(t, args)
+			v := readDisplaySnapshot(p)
+			v.Observed = time.Now().Add(-10 * time.Minute)
+			v.Attempted = v.Observed
+			putSnapshot(t, p, v)
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+			if callCount(t, calls) != 1 || !strings.Contains(MarkDisplaySnapshot(""), "STALE") {
+				t.Fatal("fleet observation refreshed early or looked fresh after five minutes")
+			}
+			v.Attempted = time.Now().Add(-FleetDisplaySnapshotTTL - time.Second)
+			putSnapshot(t, p, v)
+			t.Setenv("SHANTY_TEST_EXIT", "2")
+			for i := 0; i < 10; i++ {
+				_, _ = RunTTL(CacheTTL, args...)
+			}
+			if callCount(t, calls) != 2 {
+				t.Fatal("fleet failure did not back off for fifteen minutes")
+			}
+			v = readDisplaySnapshot(p)
+			v.Observed = time.Now().Add(-displayMaxAge - time.Second)
+			putSnapshot(t, p, v)
+			if _, err := RunTTL(CacheTTL, args...); err == nil || !strings.Contains(MarkDisplaySnapshot(""), "UNKNOWN") {
+				t.Fatal("fleet observation beyond thirty minutes was not UNKNOWN")
+			}
+		})
+	}
+}
+
+func TestDisplayPerAgentStillRefreshesAfterFiveMinutes(t *testing.T) {
+	for _, args := range [][]string{{"inbox", "--count", "fixture"}, {"anchor", "fixture", "--json"}, {"agent", "stats", "fixture"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			_, calls := inboxFixture(t)
+			restore := BeginDisplaySnapshots()
+			defer restore()
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+			p := snapshotPath(t, args)
+			v := readDisplaySnapshot(p)
+			v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+			v.Attempted = v.Observed
+			putSnapshot(t, p, v)
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+			if callCount(t, calls) != 2 {
+				t.Fatal("per-agent refresh was delayed beyond five minutes")
+			}
+		})
 	}
 }
