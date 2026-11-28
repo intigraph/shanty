@@ -20,6 +20,13 @@ const InboxCacheTTL = time.Minute
 // lived tmux processes, with one nonblocking refresh per routing scope. Neither
 // cached failures nor a competing refresher can masquerade as an empty inbox.
 func RunInboxCount(agent string) (string, error) {
+	if displaySnapshots {
+		out, err := runDisplaySnapshot([]string{"inbox", "--count", agent})
+		if err == nil && !inboxCount(out) {
+			return "", errors.New("inbox count unavailable")
+		}
+		return out, err
+	}
 	bin := Bin()
 	if bin == "" {
 		return "", ErrNotInstalled

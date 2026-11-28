@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/intigraph/shanty/internal/segments"
+	"github.com/intigraph/shanty/internal/stread"
 	"github.com/spf13/cobra"
 )
 
@@ -73,7 +74,9 @@ See https://github.com/scbrown/shantytown`,
 			return fmt.Errorf("unknown segment: %s", name)
 		}
 
-		result := seg.Render()
+		restore := stread.BeginDisplaySnapshots()
+		defer restore()
+		result := stread.MarkDisplaySnapshot(seg.Render())
 		if result != "" {
 			fmt.Print(result)
 		}
