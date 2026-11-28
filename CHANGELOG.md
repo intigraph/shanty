@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Status segments share a single-flight, five-minute observation snapshot,
+  retain explicitly stale data during failed refreshes, and show UNKNOWN when
+  no bounded observation exists. Interactive readers keep their own freshness.
+
+
+### Fixed
 - Generated tmux configuration retains a 120-second status refresh interval
   across server starts and config reloads, bounding background store polling.
 - The task segment reads the held item from `st anchor <agent> --json` (one read

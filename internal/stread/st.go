@@ -184,6 +184,9 @@ func Run(args ...string) (string, error) { return RunTTL(CacheTTL, args...) }
 // RunTTL is Run with an explicit reuse window for a successful answer. Only the
 // success entry uses ttl; the failure backoff stays CacheTTL.
 func RunTTL(ttl time.Duration, args ...string) (string, error) {
+	if displaySnapshots && expensiveDisplayRead(args) {
+		return runDisplaySnapshot(args)
+	}
 	bin := Bin()
 	if bin == "" {
 		return "", ErrNotInstalled

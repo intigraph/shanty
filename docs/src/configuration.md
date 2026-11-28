@@ -71,3 +71,17 @@ or relaunch/attach normally. F5 reloads the already generated file; it does not
 regenerate it. To restore defaults, remove the `[status]` overrides or the user
 config file and regenerate. This feature does not change the system default
 segment set or install/update Shanty on another host.
+
+
+### Status observation snapshots
+
+Inbox, crew, task/anchor, governor and activity status reads refresh at most once
+per 300 seconds for each command, executable and routing scope. Concurrent tmux
+renders share a nonblocking refresh lock. Failed attempts also back off for 300
+seconds; they retain the last successful observation. A retained observation past
+300 seconds is marked `STALE`; one older than 30 minutes, or a missing observation,
+is marked `UNKNOWN`. Even an empty stale result shows its marker. Cache or lock
+failures never trigger an uncapped read. `SHANTY_SEG_NOCACHE` therefore makes these
+display observations UNKNOWN rather than bypassing their limit. Local system
+segments and interactive picker reads retain their existing behavior. This cache
+is for display only and must not be used for authorization or admission.

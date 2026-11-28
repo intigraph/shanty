@@ -1,0 +1,150 @@
+package stread
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// DisplaySnapshotTTL bounds display refreshes, including failed attempts.
+// This is an observation cache, never an authorization or admission cache.
+const DisplaySnapshotTTL = 300 * time.Second
+const displayMaxAge = 30 * time.Minute
+
+var displaySnapshots bool
+var displayStale, displayUnknown bool
+
+// BeginDisplaySnapshots scopes the policy to one status render. Interactive
+// pickers continue to use the ordinary readers and their shorter TTLs.
+func BeginDisplaySnapshots() func() {
+	old, stale, unknown := displaySnapshots, displayStale, displayUnknown
+	displaySnapshots, displayStale, displayUnknown = true, false, false
+	return func() { displaySnapshots, displayStale, displayUnknown = old, stale, unknown }
+}
+
+// MarkDisplaySnapshot marks even an empty/zero rendering: stale emptiness must
+// never look like a current empty inbox or an idle crew.
+func MarkDisplaySnapshot(rendered string) string {
+	if displayUnknown {
+		return "#[fg=#ff5555]UNKNOWN#[default] " + rendered
+	}
+	if displayStale {
+		return "#[fg=#ffb86c]STALE#[default] " + rendered
+	}
+	return rendered
+}
+
+func expensiveDisplayRead(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "crew", "inbox", "agent":
+		return true
+	case "anchor":
+		return len(args) == 3 && args[2] == "--json"
+	}
+	return false
+}
+
+type displaySnapshot struct {
+	Output    string    `json:"output"`
+	Observed  time.Time `json:"observed"`
+	Attempted time.Time `json:"attempted"`
+	Failed    bool      `json:"failed"`
+}
+
+func readDisplaySnapshot(path string) displaySnapshot {
+	var value displaySnapshot
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1024*1024 {
+		return value
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, &value) != nil {
+		return displaySnapshot{}
+	}
+	return value
+}
+
+func displayAnswer(value displaySnapshot) (string, error) {
+	age := time.Since(value.Observed)
+	if value.Observed.IsZero() || age < 0 || age >= displayMaxAge {
+		displayUnknown = true
+		return "", errors.New("display snapshot UNKNOWN")
+	}
+	if age >= DisplaySnapshotTTL || value.Failed {
+		displayStale = true
+	}
+	return value.Output, nil
+}
+
+func runDisplaySnapshot(args []string) (string, error) {
+	unknown := func() (string, error) { displayUnknown = true; return "", errors.New("display snapshot unavailable") }
+	bin := Bin()
+	if bin == "" {
+		return "", ErrNotInstalled
+	}
+	dir := workDir()
+	if dir == "" {
+		var err error
+		dir, err = os.Getwd()
+		if err != nil {
+			return unknown()
+		}
+	}
+	// The route and executable identity are part of the key. Include the
+	// effective environment identity too, because crew reads can use it.
+	key, err := inboxKey(bin, dir, append(append([]string{}, args...), os.Getenv("SHANTY_AGENT")))
+	if err != nil || cacheDir() == "" {
+		return unknown()
+	}
+	path := filepath.Join(cacheDir(), key+".snapshot")
+	if os.MkdirAll(cacheDir(), 0700) != nil {
+		return unknown()
+	}
+	value := readDisplaySnapshot(path)
+	if value.Attempted.After(time.Now()) {
+		return unknown()
+	}
+	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < DisplaySnapshotTTL {
+		return displayAnswer(value)
+	}
+	unlock, err := inboxLock(path + ".lock")
+	if err != nil {
+		return displayAnswer(value)
+	}
+	defer unlock()
+	value = readDisplaySnapshot(path)
+	if value.Attempted.After(time.Now()) {
+		return unknown()
+	}
+	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < DisplaySnapshotTTL {
+		return displayAnswer(value)
+	}
+	// Persist admission BEFORE spawning: crashes and failed refreshes must not
+	// create a retry storm. A cache/lock failure never falls back to an uncapped read.
+	value.Attempted, value.Failed = time.Now(), true
+	write := func() bool {
+		raw, e := json.Marshal(value)
+		if e != nil {
+			return false
+		}
+		cacheSet(key+".snapshot", string(raw))
+		saved := readDisplaySnapshot(path)
+		return saved.Attempted.Equal(value.Attempted)
+	}
+	if cacheDisabled() || !write() {
+		return unknown()
+	}
+	out, runErr := runCommand(bin, dir, args)
+	if runErr == nil && (args[0] != "inbox" || inboxCount(out)) {
+		value.Output, value.Observed, value.Failed = out, time.Now(), false
+	}
+	if !write() {
+		return unknown()
+	}
+	return displayAnswer(value)
+}

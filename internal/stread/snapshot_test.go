@@ -1,0 +1,190 @@
+package stread
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func snapshotPath(t *testing.T, args []string) string {
+	t.Helper()
+	key, err := inboxKey(Bin(), workDir(), append(append([]string{}, args...), os.Getenv("SHANTY_AGENT")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(cacheDir(), key+".snapshot")
+}
+func putSnapshot(t *testing.T, path string, v displaySnapshot) {
+	t.Helper()
+	b, _ := json.Marshal(v)
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestDisplaySnapshotFreshStaleUnknownAndBackoff(t *testing.T) {
+	_, calls := inboxFixture(t)
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	args := []string{"inbox", "--count", "fixture"}
+	for i := 0; i < 10; i++ {
+		if got, err := RunInboxCount("fixture"); got != "7" || err != nil {
+			t.Fatal(got, err)
+		}
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatal("fresh snapshot refreshed")
+	}
+	path := snapshotPath(t, args)
+	v := readDisplaySnapshot(path)
+	if strings.Contains(MarkDisplaySnapshot(""), "STALE") {
+		t.Fatal("fresh marked stale")
+	}
+	// Expired observation plus recent failed attempt must retain an explicitly
+	// stale value, including zero/empty renderings, without another command.
+	v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+	v.Attempted = time.Now()
+	v.Failed = true
+	putSnapshot(t, path, v)
+	if got, err := RunInboxCount("fixture"); got != "7" || err != nil {
+		t.Fatal(got, err)
+	}
+	if !strings.Contains(MarkDisplaySnapshot(""), "STALE") {
+		t.Fatal("stale empty rendering looked fresh")
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatal("failure backoff refreshed")
+	}
+	displayStale = false
+	v.Observed = time.Now().Add(-displayMaxAge - time.Second)
+	putSnapshot(t, path, v)
+	if _, err := RunInboxCount("fixture"); err == nil {
+		t.Fatal("over-age became fresh")
+	}
+	if !strings.Contains(MarkDisplaySnapshot(""), "UNKNOWN") {
+		t.Fatal("over-age was hidden")
+	}
+	displayUnknown = false
+	v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+	v.Attempted = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+	putSnapshot(t, path, v)
+	os.Setenv("SHANTY_TEST_EXIT", "2")
+	for i := 0; i < 10; i++ {
+		RunInboxCount("fixture")
+	}
+	if callCount(t, calls) != 2 {
+		t.Fatal("failed attempt did not back off for 300s")
+	}
+	v = readDisplaySnapshot(path)
+	if !v.Failed || v.Output != "7" {
+		t.Fatal("failure discarded last snapshot")
+	}
+}
+func TestDisplaySnapshotScopeAndInteractive(t *testing.T) {
+	_, calls := inboxFixture(t)
+	restore := BeginDisplaySnapshots()
+	for _, args := range [][]string{{"crew", "--count"}, {"anchor", "fixture", "--json"}, {"crew", "--governor", "--json"}, {"agent", "stats", "fixture"}} {
+		for i := 0; i < 3; i++ {
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if callCount(t, calls) != 4 {
+		t.Fatal("expensive routes did not share snapshot")
+	}
+	os.Setenv("SHANTY_SD_PREFIX", "other")
+	RunTTL(CacheTTL, "crew", "--count")
+	if callCount(t, calls) != 5 {
+		t.Fatal("route leaked snapshot")
+	}
+	restore()
+	RunTTL(CacheTTL, "crew", "--count")
+	if callCount(t, calls) != 6 {
+		t.Fatal("interactive reader inherited display snapshot")
+	}
+}
+func TestDisplaySnapshotHelperProcess(t *testing.T) {
+	if os.Getenv("SHANTY_SNAPSHOT_HELPER") != "1" {
+		return
+	}
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	_, _ = RunTTL(CacheTTL, "crew", "--count")
+}
+func TestDisplaySnapshotConcurrentProcesses(t *testing.T) {
+	d, calls := inboxFixture(t)
+	t.Setenv("SHANTY_TEST_SLEEP", "0.3")
+	var children []*exec.Cmd
+	for i := 0; i < 12; i++ {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDisplaySnapshotHelperProcess$")
+		cmd.Env = append(os.Environ(), "SHANTY_SNAPSHOT_HELPER=1")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		children = append(children, cmd)
+	}
+	for _, cmd := range children {
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatalf("single-flight calls=%d cache=%s", callCount(t, calls), d)
+	}
+	// The parent reuses the cross-process snapshot too.
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	if got, err := RunTTL(CacheTTL, "crew", "--count"); got != "7" || err != nil {
+		t.Fatal(got, err)
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatal("parent did not reuse snapshot")
+	}
+}
+
+func TestDisplaySnapshotBusyAndUnavailableNeverBypassCap(t *testing.T) {
+	_, calls := inboxFixture(t)
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	args := []string{"crew", "--count"}
+	if _, err := RunTTL(CacheTTL, args...); err != nil {
+		t.Fatal(err)
+	}
+	p := snapshotPath(t, args)
+	v := readDisplaySnapshot(p)
+	v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+	v.Attempted = v.Observed
+	putSnapshot(t, p, v)
+	release, err := inboxLock(p + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := RunTTL(CacheTTL, args...); got != "7" || err != nil {
+		t.Fatal(got, err)
+	}
+	release()
+	if !strings.Contains(MarkDisplaySnapshot(""), "STALE") || callCount(t, calls) != 1 {
+		t.Fatal("busy stale snapshot bypassed lock")
+	}
+	v.Attempted = time.Now().Add(time.Hour)
+	putSnapshot(t, p, v)
+	if _, err := RunTTL(CacheTTL, args...); err == nil {
+		t.Fatal("future timestamp not UNKNOWN")
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatal("future stamp allowed refresh")
+	}
+	// Explicit cache disabling cannot accidentally turn the display cap off.
+	os.Remove(p)
+	t.Setenv("SHANTY_SEG_NOCACHE", "1")
+	if _, err := RunTTL(CacheTTL, args...); err == nil {
+		t.Fatal("disabled cache bypassed cap")
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatal("uncached display command ran")
+	}
+}
