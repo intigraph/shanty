@@ -2,6 +2,7 @@ package stread
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -249,5 +250,52 @@ func TestDisplayPerAgentStillRefreshesAfterFiveMinutes(t *testing.T) {
 				t.Fatal("per-agent refresh was delayed beyond five minutes")
 			}
 		})
+	}
+}
+
+func TestProducerObservationAgeSurvivesSuccessfulBarReceipt(t *testing.T) {
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	now := time.Now()
+	for _, age := range []time.Duration{time.Second, 301 * time.Second, 1799 * time.Second} {
+		sampled := now.Add(-age)
+		out := fmt.Sprintf("1/2 (DISPLAY age=%ds sampled_at=%.6f)", int(age.Seconds()), float64(sampled.UnixMicro())/1e6)
+		observed, err := displayObserved([]string{"crew", "--count"}, out, now)
+		if err != nil || observed.Sub(sampled).Abs() > time.Millisecond {
+			t.Fatal(observed, sampled, err)
+		}
+		displayStale = false
+		if _, err := displayAnswer(displaySnapshot{Output: out, Observed: observed}); err != nil {
+			t.Fatal(err)
+		}
+		if displayStale != (age >= DisplaySnapshotTTL) {
+			t.Fatal("producer stale age was reset")
+		}
+		// A later successful receipt of the SAME producer sample cannot renew it.
+		again, err := displayObserved([]string{"crew", "--count"}, out, now.Add(10*time.Second))
+		if age < 1790*time.Second && (err != nil || !again.Equal(observed)) {
+			t.Fatal("sample renewed", again, observed, err)
+		}
+	}
+}
+
+func TestProducerObservationRejectsExpiredFutureMissingOrAmbiguousSample(t *testing.T) {
+	now := time.Now()
+	for _, out := range []string{
+		"DISPLAY age=0s",
+		"DISPLAY age=0s sampled_at=NaN",
+		fmt.Sprintf("DISPLAY age=1801s sampled_at=%.6f", float64(now.Add(-1801*time.Second).UnixMicro())/1e6),
+		fmt.Sprintf("DISPLAY age=0s sampled_at=%.6f", float64(now.Add(time.Minute).UnixMicro())/1e6),
+		"DISPLAY age=1s sampled_at=1 sampled_at=2",
+	} {
+		if _, err := displayObserved([]string{"crew"}, out, now); err == nil {
+			t.Fatalf("accepted %q", out)
+		}
+	}
+	for _, args := range [][]string{{"inbox", "--count", "one"}, {"crew", "--count"}} {
+		got, err := displayObserved(args, "legacy output", now)
+		if err != nil || !got.Equal(now) {
+			t.Fatal("legacy receipt changed", got, err)
+		}
 	}
 }
