@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3](https://github.com/intigraph/shanty/compare/v0.5.2...v0.5.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **display:** preserve the tend producer sample age in bar snapshots ([8e120ee](https://github.com/intigraph/shanty/commit/8e120ee91d6836a814f4261c7d68a099448fb48a))
+* **display:** retain tend producer observation age across bar reuse ([b1273c8](https://github.com/intigraph/shanty/commit/b1273c8fcbf106d0d7d1c5362ae820c8ba4283b7))
+* **status:** bound expensive display refreshes with shared snapshots ([6844d22](https://github.com/intigraph/shanty/commit/6844d2238bf168692f615ef4d5c6530ecaec779f))
+* **status:** bound expensive display refreshes with shared snapshots ([77f783c](https://github.com/intigraph/shanty/commit/77f783cde049312dfced9233f9f03e8511c3305e))
+* **status:** persist the 120-second tmux refresh interval ([c0b5dfc](https://github.com/intigraph/shanty/commit/c0b5dfccc479bfdf5e89e0c168c3b1b75095930d))
+* **status:** retain a 120-second refresh interval across server starts ([79a9f89](https://github.com/intigraph/shanty/commit/79a9f897ec8cf185b4ca1dbeb926ab1259ecd6fd))
+* **stread:** bound fleet display refreshes to fifteen minutes ([3da3db9](https://github.com/intigraph/shanty/commit/3da3db992601012d0960e1874c2e45a9f5088fb1))
+* **stread:** bound fleet display refreshes to fifteen minutes ([2340b91](https://github.com/intigraph/shanty/commit/2340b9153d8b78c5dc8408da414c58b138a80e48))
+
 ## [0.5.2](https://github.com/intigraph/shanty/compare/v0.5.1...v0.5.2) (2026-11-21)
 
 
