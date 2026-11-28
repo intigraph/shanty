@@ -3,8 +3,12 @@ package stread
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -92,6 +96,29 @@ func displayAnswer(value displaySnapshot) (string, error) {
 	return value.Output, nil
 }
 
+// A tend producer's observation age must survive another layer of bar reuse.
+// Legacy st output and unrelated segments retain their existing receipt time.
+var producerSample = regexp.MustCompile(`sampled_at=([0-9]+(?:\.[0-9]+)?)`)
+
+func displayObserved(args []string, output string, received time.Time) (time.Time, error) {
+	if len(args) == 0 || args[0] != "crew" || !strings.Contains(output, "DISPLAY age=") {
+		return received, nil
+	}
+	matches := producerSample.FindAllStringSubmatch(output, -1)
+	if len(matches) != 1 {
+		return time.Time{}, errors.New("display producer sample UNKNOWN")
+	}
+	seconds, err := strconv.ParseFloat(matches[0][1], 64)
+	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > float64(received.UnixNano())/1e9 {
+		return time.Time{}, errors.New("display producer sample invalid")
+	}
+	sampled := time.Unix(0, int64(seconds*1e9))
+	if received.Sub(sampled) >= displayMaxAge {
+		return time.Time{}, errors.New("display producer sample expired")
+	}
+	return sampled, nil
+}
+
 func runDisplaySnapshot(args []string) (string, error) {
 	unknown := func() (string, error) { displayUnknown = true; return "", errors.New("display snapshot unavailable") }
 	bin := Bin()
@@ -153,7 +180,10 @@ func runDisplaySnapshot(args []string) (string, error) {
 	}
 	out, runErr := runCommand(bin, dir, args)
 	if runErr == nil && (args[0] != "inbox" || inboxCount(out)) {
-		value.Output, value.Observed, value.Failed = out, time.Now(), false
+		observed, sampleErr := displayObserved(args, out, time.Now())
+		if sampleErr == nil {
+			value.Output, value.Observed, value.Failed = out, observed, false
+		}
 	}
 	if !write() {
 		return unknown()
