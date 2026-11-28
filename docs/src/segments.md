@@ -4,7 +4,7 @@ The shanty status bar is built from pluggable segments. Each segment is a small 
 
 ## How segments work
 
-tmux calls `shanty seg <name>` at the configured interval (default: 5 seconds). The segment renders its output — optionally with tmux color codes — and tmux displays it in the status bar.
+tmux calls `shanty seg <name>` at the configured interval (default: 120 seconds). The segment renders its output — optionally with tmux color codes — and tmux displays it in the status bar.
 
 ```bash
 # Render a single segment (for testing)

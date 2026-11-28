@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Generated tmux configuration retains a 120-second status refresh interval
+  across server starts and config reloads, bounding background store polling.
 - The task segment reads the held item from `st anchor <agent> --json` (one read
   for id, title and status) instead of pairing `--short` with the prose
   rendering. The title can no longer belong to a previous item after a change,
