@@ -156,7 +156,7 @@ func TestDisplaySnapshotBusyAndUnavailableNeverBypassCap(t *testing.T) {
 	}
 	p := snapshotPath(t, args)
 	v := readDisplaySnapshot(p)
-	v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+	v.Observed = time.Now().Add(-FleetDisplaySnapshotTTL - time.Second)
 	v.Attempted = v.Observed
 	putSnapshot(t, p, v)
 	release, err := inboxLock(p + ".lock")
