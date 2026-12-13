@@ -78,11 +78,13 @@ segment set or install/update Shanty on another host.
 Crew roster, crew count and governor status reads refresh at most once per 900
 seconds; inbox, task/anchor and agent activity reads retain a 300-second limit.
 These limits apply per command, executable and routing scope. Concurrent tmux
-renders share a nonblocking refresh lock. Each render has a two-second budget
-for snapshot commands, including any crew lookup after an empty task. On timeout
-the renderer stops the command group and displays the previous value as
-`STALE`, or `UNKNOWN` without a usable observation. Other renders never wait
-for the refresh. At a 15-second status interval, a stable session makes at most
+renders share a nonblocking refresh lock. The admitted read runs in a detached
+`shanty` refresher that holds that lock and has a 60-second budget; on timeout
+it stops the command group. Each render waits at most two seconds in total for
+snapshot commands, including any crew lookup after an empty task, and
+otherwise displays the previous value as `STALE`, or `UNKNOWN` without a
+usable observation. A slow read therefore completes once instead of being
+killed and retried. Other renders never wait for the refresh. At a 15-second status interval, a stable session makes at most
 six task and six inbox refresh attempts in a 30-minute window. Failed attempts
 back off for the same command-specific interval and retain the last successful observation. Regardless
 of the refresh interval, a retained observation past
