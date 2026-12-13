@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.4](https://github.com/intigraph/shanty/compare/v0.5.3...v0.5.4) (2026-12-13)
+
+
+### Bug Fixes
+
+* **status:** bound snapshot refreshes with a shared render deadline ([ac107c8](https://github.com/intigraph/shanty/commit/ac107c89cafe79f2d173da0be03ae280d65dd97c))
+
 ## [0.5.3](https://github.com/intigraph/shanty/compare/v0.5.2...v0.5.3) (2026-11-28)
 
 
