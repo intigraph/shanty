@@ -186,11 +186,13 @@ func runDisplaySnapshot(args []string) (string, error) {
 	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < refreshTTL {
 		return displayAnswer(value)
 	}
-	unlock, err := inboxLock(path + ".lock")
+	lock, err := displayLock(path + ".lock")
 	if err != nil {
 		return displayAnswer(value)
 	}
-	defer unlock()
+	// Closing never unlocks early: a refresher holding an inherited duplicate
+	// keeps the lock until it exits.
+	defer lock.Close()
 	value = readDisplaySnapshot(path)
 	if value.Attempted.After(time.Now()) {
 		return unknown()
@@ -206,27 +208,140 @@ func runDisplaySnapshot(args []string) (string, error) {
 	// Persist admission BEFORE spawning: crashes and failed refreshes must not
 	// create a retry storm. A cache/lock failure never falls back to an uncapped read.
 	value.Attempted, value.Failed = time.Now(), true
-	write := func() bool {
-		raw, e := json.Marshal(value)
-		if e != nil {
-			return false
-		}
-		cacheSet(key+".snapshot", string(raw))
-		saved := readDisplaySnapshot(path)
-		return saved.Attempted.Equal(value.Attempted)
-	}
-	if cacheDisabled() || !write() {
+	if cacheDisabled() || !writeDisplaySnapshot(key, path, value) {
 		return unknown()
 	}
-	out, runErr := displayCommand(bin, dir, args)
-	if runErr == nil && (args[0] != "inbox" || inboxCount(out)) {
-		observed, sampleErr := displayObserved(args, out, time.Now())
+	job := displayRefresh{Key: key, Path: path, Bin: bin, Dir: dir, Args: args, Attempted: value.Attempted}
+	if done := startDisplayRefresh(job, lock); done != nil {
+		// The read keeps its own budget in the refresher; the render only
+		// waits out its own deadline and otherwise shows the older snapshot.
+		timer := time.NewTimer(time.Until(displayDeadline))
+		defer timer.Stop()
+		select {
+		case <-done:
+			return displayAnswer(readDisplaySnapshot(path))
+		case <-timer.C:
+			return displayAnswer(value)
+		}
+	}
+	if !completeDisplayRefresh(job) {
+		return unknown()
+	}
+	return displayAnswer(readDisplaySnapshot(path))
+}
+
+func writeDisplaySnapshot(key, path string, value displaySnapshot) bool {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return false
+	}
+	cacheSet(key+".snapshot", string(raw))
+	return readDisplaySnapshot(path).Attempted.Equal(value.Attempted)
+}
+
+// completeDisplayRefresh runs one admitted read and records its outcome. The
+// caller holds the key's lock, so no other writer can replace the admission.
+func completeDisplayRefresh(job displayRefresh) bool {
+	value := readDisplaySnapshot(job.Path)
+	if !value.Attempted.Equal(job.Attempted) {
+		return false
+	}
+	out, runErr := displayCommand(job.Bin, job.Dir, job.Args)
+	if runErr == nil && (job.Args[0] != "inbox" || inboxCount(out)) {
+		observed, sampleErr := displayObserved(job.Args, out, time.Now())
 		if sampleErr == nil {
 			value.Output, value.Observed, value.Failed = out, observed, false
 		}
 	}
-	if !write() {
-		return unknown()
+	return writeDisplaySnapshot(job.Key, job.Path, value)
+}
+
+// displayRefreshBudget bounds a detached refresh. It is far longer than a
+// render so a slow but healthy read completes once instead of being killed
+// and retried after its server-side cost is already paid.
+const displayRefreshBudget = 60 * time.Second
+
+const displayRefreshEnv = "SHANTY_DISPLAY_REFRESH"
+
+// The refresher inherits the key's locked file as its first extra descriptor.
+const displayRefreshLockFD = 3
+
+type displayRefresh struct {
+	Key       string    `json:"key"`
+	Path      string    `json:"path"`
+	Bin       string    `json:"bin"`
+	Dir       string    `json:"dir"`
+	Args      []string  `json:"args"`
+	Attempted time.Time `json:"attempted"`
+}
+
+var displayRefresher bool
+
+// EnableDisplayRefresher lets status renders hand slow reads to a detached
+// copy of this executable. Only an executable whose entry point calls
+// RunDisplayRefresher first may enable it; otherwise reads stay inline.
+func EnableDisplayRefresher() { displayRefresher = true }
+
+// RunDisplayRefresher completes a refresh handed over by a status render and
+// reports whether this process was such a refresher.
+func RunDisplayRefresher() bool {
+	raw, ok := os.LookupEnv(displayRefreshEnv)
+	if !ok {
+		return false
 	}
-	return displayAnswer(value)
+	_ = os.Unsetenv(displayRefreshEnv)
+	lock := os.NewFile(displayRefreshLockFD, "display-refresh-lock")
+	if lock == nil {
+		return true
+	}
+	defer lock.Close()
+	var job displayRefresh
+	if json.Unmarshal([]byte(raw), &job) != nil || len(job.Args) == 0 || !expensiveDisplayRead(job.Args) {
+		return true
+	}
+	displayDeadline = time.Now().Add(displayRefreshBudget)
+	completeDisplayRefresh(job)
+	return true
+}
+
+// startDisplayRefresh detaches the admitted read from the render. It returns
+// nil when no refresher could start, and then the caller reads inline.
+func startDisplayRefresh(job displayRefresh, lock *os.File) <-chan struct{} {
+	if !displayRefresher {
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		return nil
+	}
+	// No inherited stdio: tmux waits for the status command's output to close.
+	cmd := exec.Command(exe)
+	cmd.Env = append(os.Environ(), displayRefreshEnv+"="+string(raw))
+	cmd.ExtraFiles = []*os.File{lock}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if cmd.Start() != nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	return done
+}
+
+// displayLock takes the key's nonblocking refresh lock. The kernel releases it
+// when every descriptor for it closes, including a dead refresher's. Never
+// unlink the lock file: two refreshers could then lock different inodes.
+func displayLock(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }

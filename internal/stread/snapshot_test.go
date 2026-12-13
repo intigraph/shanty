@@ -329,7 +329,7 @@ func TestDisplayTimeoutPreservesTaskAndInbox(t *testing.T) {
 			v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
 			v.Attempted = v.Observed
 			putSnapshot(t, path, v)
-			t.Setenv("SHANTY_TEST_SLEEP", "5")
+			t.Setenv("SHANTY_TEST_SLEEP", "1.5")
 			// The script waits on a subprocess that inherits both output pipes.
 			restore = BeginDisplaySnapshots()
 			start := time.Now()
@@ -350,6 +350,10 @@ func TestDisplayTimeoutPreservesTaskAndInbox(t *testing.T) {
 			defer restore()
 			if got, err = read(); got != want || err != nil || callCount(t, calls) != 2 {
 				t.Fatal("timeout retried or lost stale answer", got, err)
+			}
+			// The render's deadline does not kill the read: it lands once, later.
+			if landed := waitRefreshed(t, path, 5*time.Second); landed.Output != previous || callCount(t, calls) != 2 {
+				t.Fatal("slow read did not complete in the background", landed)
 			}
 		})
 	}
