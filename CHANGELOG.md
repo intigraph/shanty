@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Status snapshot refreshes share a two-second deadline per render. A stalled
+  reader leaves the last usable task or inbox count visibly stale.
 - Status snapshots preserve the tend roster producer's original observation
   time across bar reuse; stale, expired or invalid producer samples never
   become fresh merely because the bar received them again.

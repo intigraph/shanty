@@ -299,3 +299,106 @@ func TestProducerObservationRejectsExpiredFutureMissingOrAmbiguousSample(t *test
 		}
 	}
 }
+
+func TestDisplayTimeoutPreservesTaskAndInbox(t *testing.T) {
+	for _, segment := range []string{"task", "inbox"} {
+		t.Run(segment, func(t *testing.T) {
+			_, calls := inboxFixture(t)
+			args := []string{"inbox", "--count", "fixture"}
+			previous := "0"
+			if segment == "task" {
+				args = []string{"anchor", "fixture", "--json"}
+				previous = `{"schema":"st.task-context/1","item":{"id":"example-1"}}`
+			}
+			read := func() (string, error) {
+				if segment == "task" {
+					plate, err := Anchor("fixture")
+					return plate.ID, err
+				}
+				return RunInboxCount("fixture")
+			}
+			t.Setenv("SHANTY_TEST_COUNT", previous)
+			restore := BeginDisplaySnapshots()
+			want, err := read()
+			restore()
+			if err != nil || want == "" {
+				t.Fatal(want, err)
+			}
+			path := snapshotPath(t, args)
+			v := readDisplaySnapshot(path)
+			v.Observed = time.Now().Add(-DisplaySnapshotTTL - time.Second)
+			v.Attempted = v.Observed
+			putSnapshot(t, path, v)
+			t.Setenv("SHANTY_TEST_SLEEP", "5")
+			// The script waits on a subprocess that inherits both output pipes.
+			restore = BeginDisplaySnapshots()
+			start := time.Now()
+			displayDeadline = start.Add(400 * time.Millisecond)
+			got, err := read()
+			elapsed := time.Since(start)
+			marker := MarkDisplaySnapshot("")
+			restore()
+			if elapsed > 1500*time.Millisecond || err != nil || got != want || !strings.Contains(marker, "STALE") {
+				t.Fatalf("timeout returned %q %v %q in %s", got, err, marker, elapsed)
+			}
+			saved := readDisplaySnapshot(path)
+			if !saved.Failed || !saved.Observed.Equal(v.Observed) || saved.Output != previous {
+				t.Fatal("timeout replaced observation", saved)
+			}
+			// A new render gets a new deadline but must respect failure backoff.
+			restore = BeginDisplaySnapshots()
+			defer restore()
+			if got, err = read(); got != want || err != nil || callCount(t, calls) != 2 {
+				t.Fatal("timeout retried or lost stale answer", got, err)
+			}
+		})
+	}
+}
+
+func TestDisplaySpentBudgetDoesNotThrottleOtherSessions(t *testing.T) {
+	_, calls := inboxFixture(t)
+	restore := BeginDisplaySnapshots()
+	displayDeadline = time.Now().Add(-time.Second)
+	_, err := DisplayCrew()
+	marker := MarkDisplaySnapshot("")
+	restore()
+	if err == nil || !strings.Contains(marker, "UNKNOWN") || callCount(t, calls) != 0 {
+		t.Fatal("secondary lookup exceeded render budget")
+	}
+	restore = BeginDisplaySnapshots()
+	defer restore()
+	if _, err := DisplayCrew(); err != nil || callCount(t, calls) != 1 {
+		t.Fatal("skipped lookup poisoned fleet cache", err)
+	}
+}
+
+func TestDisplaySessionRefreshesAtFifteenSecondIntervals(t *testing.T) {
+	_, calls := inboxFixture(t)
+	for _, agent := range []string{"one", "two"} {
+		for _, args := range [][]string{{"anchor", agent, "--json"}, {"inbox", "--count", agent}} {
+			path := snapshotPath(t, args)
+			answer := "7"
+			if args[0] == "anchor" {
+				answer = fmt.Sprintf(`{"schema":"st.task-context/1","item":{"id":"%s-1"}}`, agent)
+			}
+			t.Setenv("SHANTY_TEST_COUNT", answer)
+			before := callCount(t, calls)
+			for tick := 0; tick < 120; tick++ {
+				restore := BeginDisplaySnapshots()
+				got, err := RunTTL(CacheTTL, args...)
+				restore()
+				if err != nil || got != answer {
+					t.Fatalf("%v tick %d returned %q, %v", args, tick, got, err)
+				}
+				v := readDisplaySnapshot(path)
+				// Advance observation and admission together, without waiting half an hour.
+				v.Attempted = v.Attempted.Add(-15 * time.Second)
+				v.Observed = v.Observed.Add(-15 * time.Second)
+				putSnapshot(t, path, v)
+			}
+			if n := callCount(t, calls) - before; n != 6 {
+				t.Fatalf("%v refreshed %d times", args, n)
+			}
+		}
+	}
+}
