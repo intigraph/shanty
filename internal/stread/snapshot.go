@@ -1,14 +1,17 @@
 package stread
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -21,6 +24,13 @@ const DisplaySnapshotTTL = 300 * time.Second
 const FleetDisplaySnapshotTTL = 900 * time.Second
 const displayMaxAge = 30 * time.Minute
 
+// One budget for all refreshes in this render, including the crew lookup
+// that can follow an empty task. Allow a short interval to close inherited
+// pipes if a descendant has left the command's process group.
+const displayBudget = 2 * time.Second
+const displayPipeGrace = 100 * time.Millisecond
+
+var displayDeadline time.Time
 var displaySnapshots bool
 var displayStale, displayUnknown bool
 
@@ -28,8 +38,13 @@ var displayStale, displayUnknown bool
 // pickers continue to use the ordinary readers and their shorter TTLs.
 func BeginDisplaySnapshots() func() {
 	old, stale, unknown := displaySnapshots, displayStale, displayUnknown
+	previous := displayDeadline
+	displayDeadline = time.Now().Add(displayBudget)
 	displaySnapshots, displayStale, displayUnknown = true, false, false
-	return func() { displaySnapshots, displayStale, displayUnknown = old, stale, unknown }
+	return func() {
+		displayDeadline = previous
+		displaySnapshots, displayStale, displayUnknown = old, stale, unknown
+	}
 }
 
 // MarkDisplaySnapshot marks even an empty/zero rendering: stale emptiness must
@@ -119,6 +134,26 @@ func displayObserved(args []string, output string, received time.Time) (time.Tim
 	return sampled, nil
 }
 
+// Bound just the display reader. Interactive st invocations keep their own
+// timeout policy. Kill the whole group so an st timeout also stops its sd read.
+func displayCommand(bin, dir string, args []string) (string, error) {
+	ctx, cancel := context.WithDeadline(context.Background(), displayDeadline.Add(-displayPipeGrace))
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Dir = dir
+	cmd.Env = childEnv(bin)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = displayPipeGrace
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return strings.TrimSpace(string(out)), err
+}
+
 func runDisplaySnapshot(args []string) (string, error) {
 	unknown := func() (string, error) { displayUnknown = true; return "", errors.New("display snapshot unavailable") }
 	bin := Bin()
@@ -163,6 +198,11 @@ func runDisplaySnapshot(args []string) (string, error) {
 	if age := time.Since(value.Attempted); !value.Attempted.IsZero() && age >= 0 && age < refreshTTL {
 		return displayAnswer(value)
 	}
+	// A previous lookup spent the render budget. Do not record a failed
+	// attempt for a command we cannot start or suppress another session's read.
+	if time.Until(displayDeadline) <= displayPipeGrace {
+		return displayAnswer(value)
+	}
 	// Persist admission BEFORE spawning: crashes and failed refreshes must not
 	// create a retry storm. A cache/lock failure never falls back to an uncapped read.
 	value.Attempted, value.Failed = time.Now(), true
@@ -178,7 +218,7 @@ func runDisplaySnapshot(args []string) (string, error) {
 	if cacheDisabled() || !write() {
 		return unknown()
 	}
-	out, runErr := runCommand(bin, dir, args)
+	out, runErr := displayCommand(bin, dir, args)
 	if runErr == nil && (args[0] != "inbox" || inboxCount(out)) {
 		observed, sampleErr := displayObserved(args, out, time.Now())
 		if sampleErr == nil {
