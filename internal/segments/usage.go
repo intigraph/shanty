@@ -10,7 +10,18 @@ import (
 	"github.com/intigraph/shanty/internal/stread"
 )
 
-// Usage renders BOTH Claude usage budgets and the throttle tier in force.
+// Usage renders one harness's seven-day usage budget and the throttle tier in
+// force on that harness's governor lane.
+//
+// ONE TYPE, ONE LANE PER SEGMENT. st's governor carries a lane per harness:
+// `base` is the Claude account, `codex` and `agy` are the others. The zero value
+// (`usage`) is the Claude lane so existing layouts keep working; `usage-codex`
+// and `usage-agy` read the other lanes from the SAME cached `st` answer, so the
+// three segments cost one st read per refresh between them.
+//
+// SEVEN-DAY ONLY. The five-hour window is no longer shown: the plan in use does
+// not offer it, so the bar spent a slot on a permanent `?5h`. The seven-day
+// window is the budget that takes days to refill, and it is what the bar shows.
 //
 // WHY IT EXISTS. The number moves fast and nothing an operator watches said so:
 // five_hour went 11% -> 41% -> 49% -> 53% in a single evening, crossing its first
@@ -27,18 +38,46 @@ import (
 // every other st-backed segment here. A status segment holding a credential is a
 // status segment that leaks one — into a tmux config, a process list, and every
 // screenshot of the bar.
-type Usage struct{}
+type Usage struct {
+	// Lane is the st governor lane this segment reads. Empty means the base
+	// (Claude) lane.
+	Lane string
+}
 
-func (u Usage) Name() string { return "usage" }
+// baseLane is st's name for the Claude account's governor lane.
+const baseLane = "base"
+
+func (u Usage) lane() string {
+	if u.Lane == "" {
+		return baseLane
+	}
+	return u.Lane
+}
+
+func (u Usage) Name() string {
+	if u.lane() == baseLane {
+		return "usage"
+	}
+	return "usage-" + u.lane()
+}
+
+// laneLabel is what the bar calls a lane: the harness, not st's internal name.
+func laneLabel(lane string) string {
+	if lane == baseLane {
+		return "claude"
+	}
+	return lane
+}
 
 func (u Usage) Render() string {
 	if !stread.Installed() {
 		return hidden
 	}
-	// The VERSIONED JSON is the contract (aegis-apfuey). The prose form changed
-	// shape under this segment once and blinded it; the JSON is pinned instead.
+	lane := u.lane()
+	// The VERSIONED JSON is the contract. The prose form changed shape under
+	// this segment once and blinded it; the JSON is pinned instead.
 	if js, err := stread.Run("crew", "--governor", "--json"); err == nil {
-		if out, ok := renderGovernorJSON(js); ok {
+		if out, ok := renderLaneJSON(js, lane); ok {
 			return out
 		}
 	}
@@ -49,9 +88,9 @@ func (u Usage) Render() string {
 		// A governor we cannot ask about is not a governor reading zero.
 		// stread.Run caches only SUCCESSFUL answers, so this stays live rather
 		// than pinning a transient failure in place for the whole TTL.
-		return loud("usage ?")
+		return loud(laneLabel(lane) + " ?")
 	}
-	return renderGovernor(out)
+	return renderLaneProse(out, lane)
 }
 
 // governorSchema is the `st crew --governor --json` version this bar understands.
@@ -74,11 +113,20 @@ type govJSON struct {
 	Governors map[string]govLaneJSON `json:"governors"`
 }
 
-// renderGovernorJSON renders the base lane from the pinned JSON. ok=false means
-// "this st does not carry the bar's fields yet" (no windows): the caller falls
-// back to prose. An UNKNOWN VERSION is the opposite case and must be loud: a new
-// schema read with old assumptions is exactly how this bar went blind before.
+// renderGovernorJSON renders the base (Claude) lane from the pinned JSON.
 func renderGovernorJSON(js string) (string, bool) {
+	return renderLaneJSON(js, baseLane)
+}
+
+// renderLaneJSON renders one lane from the pinned JSON. ok=false means "this st
+// does not carry the bar's fields yet" (no windows): the caller falls back to
+// prose. An UNKNOWN VERSION is the opposite case and must be loud: a new schema
+// read with old assumptions is exactly how this bar went blind before.
+//
+// A lane st does not report at all is hidden for a non-base lane (that harness
+// has no governor here: the same judgement as `off`). The base lane falls back
+// to prose instead, because an older st reported it only there.
+func renderLaneJSON(js, lane string) (string, bool) {
 	var d govJSON
 	if err := json.Unmarshal([]byte(js), &d); err != nil || d.Version == nil {
 		return "", false
@@ -89,18 +137,21 @@ func renderGovernorJSON(js string) (string, bool) {
 	if len(d.Governors) == 0 {
 		return hidden, true // no governor configured: same judgement as `off`
 	}
-	base, found := d.Governors["base"]
-	if !found || base.Windows == nil || base.Effect == nil {
+	gov, found := d.Governors[lane]
+	if !found && lane != baseLane {
+		return hidden, true
+	}
+	if !found || gov.Windows == nil || gov.Effect == nil {
 		return "", false
 	}
-	if base.SignalLost {
-		return loud("usage ?"), true
+	if gov.SignalLost {
+		return loud(laneLabel(lane) + " ?"), true
 	}
-	g := governorLine{ok: true}
-	g.fiveNow, g.fiveNext, g.fiveOK = windowOf(base.Windows["five_hour"])
-	g.sevenNow, g.sevenNext, g.sevenOK = windowOf(base.Windows["seven_day"])
-	if *base.Effect != "no restriction declared" {
-		g.tier = *base.Effect
+	g := governorLine{ok: true, label: laneLabel(lane)}
+	g.fiveNow, g.fiveNext, g.fiveOK = windowOf(gov.Windows["five_hour"])
+	g.sevenNow, g.sevenNext, g.sevenOK = windowOf(gov.Windows["seven_day"])
+	if *gov.Effect != "no restriction declared" {
+		g.tier = *gov.Effect
 	}
 	return renderLine(g), true
 }
@@ -127,6 +178,7 @@ type governorLine struct {
 	fiveOK    bool // the window reported a real number (st prints ?/? when not)
 	sevenOK   bool
 	tier      string // the engaged tier's label, "" when none
+	label     string // the harness this lane belongs to, as the bar names it
 }
 
 // parseGovernor reads st's contract:
@@ -141,7 +193,23 @@ type governorLine struct {
 // a stale number while the governor is blind would silently undo the governor's
 // whole fail-safe, which is that blindness ALARMS every pass.
 func parseGovernor(s string) governorLine {
-	line := governingLine(s)
+	g, _ := parseLane(s, baseLane)
+	return g
+}
+
+// parseLane reads one lane's line. found=false means st printed no line for a
+// non-base lane, which the caller hides rather than alarms on.
+func parseLane(s, lane string) (g governorLine, found bool) {
+	line, found := laneLine(s, lane)
+	if !found {
+		return governorLine{}, false
+	}
+	g = parseLaneLine(line)
+	g.label = laneLabel(lane)
+	return g, true
+}
+
+func parseLaneLine(line string) governorLine {
 	f := strings.Fields(line)
 	if len(f) == 0 {
 		return governorLine{}
@@ -167,7 +235,7 @@ func parseGovernor(s string) governorLine {
 	}
 }
 
-// governingLine picks the line the bar is about (aegis-apfuey). st used to print
+// laneLine picks the line the bar is about. st used to print
 // ONE line, `ok 45/50 24/45 [tier]`. It now prints one line PER LANE, then a
 // balance line and a roster:
 //
@@ -175,19 +243,22 @@ func parseGovernor(s string) governorLine {
 //	codex ok ?/?/? 100/-/256011 live 0/9 policy=vati freshest[...] dispatch only P0 and above
 //	balance 1.82x — prefer codex (...)
 //
-// The first token became the lane name, the parser fell to its blind branch, and
-// the bar read "usage ?" on every refresh while st exited 0. The bar shows the
-// BASE lane (the Claude budget), with the lane name stripped so the rest reads
-// in the old shape. The legacy single line and `off` still parse unchanged.
-func governingLine(s string) string {
+// It returns the named lane's line with the lane name stripped, so the rest
+// reads in the old shape. Only the base lane falls back to the legacy single
+// line, which predates lanes and always described the Claude budget; the legacy
+// line and `off` still parse unchanged for it.
+func laneLine(s, lane string) (string, bool) {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	for _, l := range lines {
 		f := strings.Fields(l)
-		if len(f) > 1 && f[0] == "base" {
-			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "base"))
+		if len(f) > 1 && f[0] == lane {
+			return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), lane)), true
 		}
 	}
-	return strings.TrimSpace(lines[0])
+	if lane != baseLane {
+		return "", false
+	}
+	return strings.TrimSpace(lines[0]), true
 }
 
 // tierOf reads the engaged tier from what follows the two budgets. The lane
@@ -229,13 +300,23 @@ func splitBudget(s string) (now, next int, ok bool) {
 }
 
 // approachingBy is how many points below its next tier a budget starts reading as
-// amber. Small on purpose: the five-hour number moved 30+ points in an evening, so
-// a wide band would sit amber permanently and stop meaning anything.
+// amber. Small on purpose: budgets have moved 30+ points in an evening, so a wide
+// band would sit amber permanently and stop meaning anything.
 const approachingBy = 8
 
-// renderGovernor is the pure display half, so every state is testable without st.
+// renderGovernor is the pure display half for the base lane, so every state is
+// testable without st.
 func renderGovernor(out string) string {
-	return renderLine(parseGovernor(out))
+	return renderLaneProse(out, baseLane)
+}
+
+// renderLaneProse draws one lane from st's prose answer.
+func renderLaneProse(out, lane string) string {
+	g, found := parseLane(out, lane)
+	if !found {
+		return hidden
+	}
+	return renderLine(g)
 }
 
 // renderLine draws one parsed governor answer, whichever form it came from.
@@ -246,28 +327,36 @@ func renderLine(g governorLine) string {
 		// operator never turned on. This is the same judgement as `hidden`.
 		return hidden
 	case !g.ok:
-		return loud("usage ?")
+		return loud(labelOf(g) + " ?")
 	}
 
+	// Only the seven-day window is shown, so only it votes on the colour: an
+	// amber number whose cause is not on the bar would teach nothing. An
+	// ENGAGED tier still turns it red whichever window engaged it, and names
+	// itself, so a restriction in force is never hidden.
 	colour := colGreen
-	if nearTier(g.fiveNow, g.fiveNext, g.fiveOK) || nearTier(g.sevenNow, g.sevenNext, g.sevenOK) {
+	if !g.sevenOK {
+		colour = colDim // unknown is not "fine": green would claim a reading
+	}
+	if nearTier(g.sevenNow, g.sevenNext, g.sevenOK) {
 		colour = colOrange
 	}
 	if g.tier != "" {
 		colour = colRed
 	}
 
-	// BOTH numbers take the same colour: the tiers are cumulative and the UNION
-	// across windows engages, so a single verdict governs the pair. Colouring
-	// them separately would imply they can be in different states, which is
-	// exactly the misreading the two-budget display exists to prevent.
-	body := paint(colour, budgetBare(g.fiveNow, g.fiveOK, "5h")) +
-		paint(colDim, " · ") +
-		paint(colour, budgetBare(g.sevenNow, g.sevenOK, "7d"))
+	body := paint(colour, budgetBare(g.sevenNow, g.sevenOK, "7d"))
 	if g.tier != "" {
 		body += " " + paint(colRed, shortTier(g.tier))
 	}
-	return paint(colDim, "Δ ") + body
+	return paint(colDim, labelOf(g)+" ") + body
+}
+
+func labelOf(g governorLine) string {
+	if g.label == "" {
+		return laneLabel(baseLane)
+	}
+	return g.label
 }
 
 // nearTier: is this budget within approachingBy of engaging its next tier? A
@@ -277,7 +366,7 @@ func nearTier(now, next int, ok bool) bool {
 	return ok && next >= 0 && next-now <= approachingBy
 }
 
-// budgetBare renders one window. A window st could not read shows `?5h`, never a
+// budgetBare renders one window. A window st could not read shows `?7d`, never a
 // number — the absent case must not be able to look like a low one.
 func budgetBare(pct int, ok bool, label string) string {
 	if !ok {

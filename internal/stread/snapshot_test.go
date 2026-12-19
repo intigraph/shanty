@@ -191,7 +191,7 @@ func TestDisplaySnapshotBusyAndUnavailableNeverBypassCap(t *testing.T) {
 }
 
 func TestDisplayFleetRefreshRetainsFiveMinuteStaleMarker(t *testing.T) {
-	for _, args := range [][]string{{"crew"}, {"crew", "--count"}, {"crew", "--governor", "--json"}} {
+	for _, args := range [][]string{{"crew"}, {"crew", "--count"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			_, calls := inboxFixture(t)
 			restore := BeginDisplaySnapshots()
@@ -400,5 +400,92 @@ func TestDisplaySessionRefreshesAtFifteenSecondIntervals(t *testing.T) {
 				t.Fatalf("%v refreshed %d times", args, n)
 			}
 		}
+	}
+}
+
+func TestDisplayGovernorReadOutlivesTheRenderBudget(t *testing.T) {
+	_, calls := inboxFixture(t)
+	t.Setenv("SHANTY_TEST_COUNT", "governor")
+	t.Setenv("SHANTY_TEST_SLEEP", "0.6")
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	// A render budget shorter than the read: st's governor answer takes longer
+	// than the shared budget, and must still arrive rather than read UNKNOWN.
+	displayDeadline = time.Now().Add(300 * time.Millisecond)
+	got, err := RunTTL(CacheTTL, "crew", "--governor", "--json")
+	if err != nil || got != "governor" || strings.Contains(MarkDisplaySnapshot(""), "UNKNOWN") {
+		t.Fatalf("governor read was cut off by the render budget: %q %v", got, err)
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatal("governor read did not run exactly once")
+	}
+}
+
+func TestDisplayOtherFleetReadsKeepTheRenderBudget(t *testing.T) {
+	_, _ = inboxFixture(t)
+	t.Setenv("SHANTY_TEST_SLEEP", "0.6")
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	displayDeadline = time.Now().Add(300 * time.Millisecond)
+	start := time.Now()
+	if _, err := RunTTL(CacheTTL, "crew", "--count"); err == nil {
+		t.Fatal("a roster read slower than the render budget must not complete")
+	}
+	if elapsed := time.Since(start); elapsed > 550*time.Millisecond {
+		t.Fatalf("roster read ignored the render budget: %s", elapsed)
+	}
+}
+
+func TestDisplayGovernorRefreshesEveryMinute(t *testing.T) {
+	for _, args := range [][]string{{"crew", "--governor", "--json"}, {"crew", "--governor"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			_, calls := inboxFixture(t)
+			restore := BeginDisplaySnapshots()
+			defer restore()
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+			p := snapshotPath(t, args)
+			v := readDisplaySnapshot(p)
+			// Inside the minute: reuse, and the reading is fresh.
+			v.Observed = time.Now().Add(-30 * time.Second)
+			v.Attempted = v.Observed
+			putSnapshot(t, p, v)
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+			if callCount(t, calls) != 1 || strings.Contains(MarkDisplaySnapshot(""), "STALE") {
+				t.Fatal("governor read refreshed inside the minute or looked stale")
+			}
+			// Past the minute: the bar asks the governor again rather than
+			// lagging it by the fifteen-minute roster window.
+			v.Observed = time.Now().Add(-GovernorDisplaySnapshotTTL - time.Second)
+			v.Attempted = v.Observed
+			putSnapshot(t, p, v)
+			if _, err := RunTTL(CacheTTL, args...); err != nil {
+				t.Fatal(err)
+			}
+			if callCount(t, calls) != 2 {
+				t.Fatal("governor read did not refresh after one minute")
+			}
+			// A failing governor read still backs off for the minute.
+			v = readDisplaySnapshot(p)
+			v.Attempted = time.Now().Add(-GovernorDisplaySnapshotTTL - time.Second)
+			putSnapshot(t, p, v)
+			t.Setenv("SHANTY_TEST_EXIT", "2")
+			for i := 0; i < 10; i++ {
+				_, _ = RunTTL(CacheTTL, args...)
+			}
+			if callCount(t, calls) != 3 {
+				t.Fatal("governor failure did not back off for one minute")
+			}
+			// Beyond thirty minutes without a reading it is UNKNOWN, never a number.
+			v = readDisplaySnapshot(p)
+			v.Observed = time.Now().Add(-displayMaxAge - time.Second)
+			putSnapshot(t, p, v)
+			if _, err := RunTTL(CacheTTL, args...); err == nil || !strings.Contains(MarkDisplaySnapshot(""), "UNKNOWN") {
+				t.Fatal("governor observation beyond thirty minutes was not UNKNOWN")
+			}
+		})
 	}
 }
