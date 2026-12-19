@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0](https://github.com/intigraph/shanty/compare/v0.5.4...v0.6.0) (2026-12-19)
+
+
+### Features
+
+* **usage:** show seven-day budgets for Claude, Codex and agy ([093c3c5](https://github.com/intigraph/shanty/commit/093c3c5846c98af2116ff6899bec79b422833c40))
+* **usage:** show seven-day budgets for Claude, Codex and agy ([02f6f3b](https://github.com/intigraph/shanty/commit/02f6f3b70bda40285db73229e245c720e3b1a50d))
+
+
+### Bug Fixes
+
+* **status:** give the governor read its own display deadline ([2ff578e](https://github.com/intigraph/shanty/commit/2ff578eadf8b27f53c6282aaa9aa11919a3612ef))
+* **usage:** refresh the governor reading every minute ([2640dbd](https://github.com/intigraph/shanty/commit/2640dbdb4fbce323f436d1508c6fe4b1e48e1697))
+
 ## [0.5.4](https://github.com/intigraph/shanty/compare/v0.5.3...v0.5.4) (2026-12-13)
 
 
