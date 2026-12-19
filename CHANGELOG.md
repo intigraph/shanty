@@ -35,6 +35,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `usage` segment shows the Claude seven-day budget only, labelled
+  `claude`; the five-hour window is gone from the bar. An unread window reads
+  `?7d` in a dim colour, never a number and never green.
+
+### Added
+
+- `usage-codex` and `usage-agy` segments render the Codex and agy governor
+  lanes from the same `st crew --governor --json` answer, and the default
+  status bar shows them beside `usage`. A lane with no seven-day reading
+  renders `?7d`, not `0%`; a lane st does not report is hidden.
+
 ### Fixed
 - Status snapshot refreshes share a two-second deadline per render. A stalled
   reader leaves the last usable task or inbox count visibly stale.

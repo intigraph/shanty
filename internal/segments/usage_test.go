@@ -26,9 +26,9 @@ func strip(s string) string {
 	return out
 }
 
-func TestUsageRendersBothBudgets(t *testing.T) {
+func TestUsageRendersSevenDayOnly(t *testing.T) {
 	got := strip(renderGovernor("ok 45/50 24/45"))
-	if got != "Δ 45%5h · 24%7d" {
+	if got != "claude 24%7d" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -61,7 +61,7 @@ func TestOffIsSilentNotLoud(t *testing.T) {
 func TestEngagedTierIsNamedAndRed(t *testing.T) {
 	raw := renderGovernor("ok 53/70 26/45 dispatch only P1 and above [five_hour >= 50%]")
 	got := strip(raw)
-	if want := "Δ 53%5h · 26%7d P1+ ONLY"; got != want {
+	if want := "claude 26%7d P1+ ONLY"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	if !contains(raw, colRed) {
@@ -70,26 +70,25 @@ func TestEngagedTierIsNamedAndRed(t *testing.T) {
 }
 
 func TestColourTracksTheNEARESTTierNotTheRawNumber(t *testing.T) {
-	// 44 is 6 from the five_hour tier (amber) but the SAME number is already past
-	// the first seven_day tier elsewhere — this is why the raw number cannot drive
-	// the colour and st sends the next threshold.
-	if raw := renderGovernor("ok 44/50 20/45"); !contains(raw, colOrange) {
-		t.Error("44/50 is within the approach band and must be amber")
+	// The same 40 is amber against a tier at 45 and green against one at 70:
+	// this is why the raw number cannot drive the colour and st sends the next
+	// threshold.
+	if raw := renderGovernor("ok 10/50 40/45"); !contains(raw, colOrange) {
+		t.Error("40/45 is within the approach band and must be amber")
 	}
-	if raw := renderGovernor("ok 20/50 20/45"); !contains(raw, colGreen) {
-		t.Error("20/50 is far from any tier and must be green")
+	if raw := renderGovernor("ok 10/50 40/70"); !contains(raw, colGreen) {
+		t.Error("40/70 is far from any tier and must be green")
 	}
-	// Approaching on the SEVEN-DAY window alone is still approaching. A segment
-	// that only watched five_hour would call this green while the weekly budget —
-	// the one that takes DAYS to refill — was two points from engaging.
-	if raw := renderGovernor("ok 10/50 43/45"); !contains(raw, colOrange) {
-		t.Error("seven_day approaching must colour the pair amber")
+	// The five-hour window is not shown, so it must not paint the bar: an amber
+	// number whose cause is off the bar teaches nothing.
+	if raw := renderGovernor("ok 48/50 20/70"); contains(raw, colOrange) {
+		t.Error("an unshown five-hour window must not colour the seven-day number")
 	}
 }
 
 func TestUnreadableWindowIsAQuestionNotZero(t *testing.T) {
 	got := strip(renderGovernor("ok 45/50 ?/?"))
-	if got != "Δ 45%5h · ?7d" {
+	if got != "claude ?7d" {
 		t.Errorf("got %q; an unread window must not render as a number", got)
 	}
 }
@@ -97,7 +96,7 @@ func TestUnreadableWindowIsAQuestionNotZero(t *testing.T) {
 func TestNoHigherTierIsNotApproaching(t *testing.T) {
 	// 97 with no tier above it: nothing to approach. It should not be amber for
 	// lack of a threshold — it is red only because a tier is engaged.
-	if raw := renderGovernor("ok 97/- 20/45"); contains(raw, colOrange) {
+	if raw := renderGovernor("ok 20/45 97/-"); contains(raw, colOrange) {
 		t.Error("a window above every tier has nothing to approach")
 	}
 }
@@ -154,7 +153,7 @@ balance 1.82x — prefer codex (base 3.15x vs codex 1.73x, band 1.5x)
 
 func TestGovernorPerLaneOutputRendersTheBaseLane(t *testing.T) {
 	got := strip(renderGovernor(stGovernorPerLane))
-	if got != "Δ 34%5h · 36%7d" {
+	if got != "claude 36%7d" {
 		t.Fatalf("got %q", got)
 	}
 	// The codex lane's P0 floor must not leak onto the base (Claude) bar.
@@ -172,12 +171,12 @@ func TestGovernorPerLaneTierIsReadAfterTheRoster(t *testing.T) {
 }
 
 func TestGovernorPerLaneLostAndUnpublishedStayHonest(t *testing.T) {
-	if got := strip(renderGovernor("base lost live 0/9 policy=vati freshest[] no restriction declared\n")); got != "⚠ usage ?" && !contains(got, "usage ?") {
+	if got := strip(renderGovernor("base lost live 0/9 policy=h1 freshest[] no restriction declared\n")); !contains(got, "claude ?") {
 		t.Fatalf("a lost base lane must stay loud, got %q", got)
 	}
 	got := strip(renderGovernor("base ok ?/?/? 36/70/5 live 9/9 policy=vati freshest[seven_day@vati] no restriction declared\n"))
-	if got != "Δ ?5h · 36%7d" {
-		t.Fatalf("an unpublished window must read ?5h, never a number: %q", got)
+	if got != "claude 36%7d" {
+		t.Fatalf("the five-hour window must not render at all: %q", got)
 	}
 }
 
@@ -198,7 +197,7 @@ const stGovernorJSONv1 = `{"version": 1, "scope": "fleet", "host": "vati", "comp
 
 func TestGovernorJSONRendersTheBaseLane(t *testing.T) {
 	out, ok := renderGovernorJSON(stGovernorJSONv1)
-	if !ok || strip(out) != "Δ 35%5h · 36%7d" {
+	if !ok || strip(out) != "claude 36%7d" {
 		t.Fatalf("ok=%v got %q", ok, strip(out))
 	}
 	if contains(out, colRed) {
@@ -232,11 +231,99 @@ func TestGovernorJSONTierLostAndUnpublished(t *testing.T) {
 		t.Fatalf("an engaged base tier must be red and teach: %q", strip(out))
 	}
 	lost := strings.Replace(stGovernorJSONv1, `"signal_lost": false, "why"`, `"signal_lost": true, "why"`, 1)
-	if out, _ := renderGovernorJSON(lost); !strings.Contains(strip(out), "usage ?") {
+	if out, _ := renderGovernorJSON(lost); !strings.Contains(strip(out), "claude ?") {
 		t.Fatalf("a lost base signal must stay loud: %q", strip(out))
 	}
 	unpub := strings.Replace(stGovernorJSONv1, `"five_hour": {"published": true, "pct": 35, "next": 70`, `"five_hour": {"published": false, "pct": null, "next": null`, 1)
-	if out, _ := renderGovernorJSON(unpub); strip(out) != "Δ ?5h · 36%7d" {
-		t.Fatalf("an unpublished window reads ?5h, never a number: %q", strip(out))
+	if out, _ := renderGovernorJSON(unpub); strip(out) != "claude 36%7d" {
+		t.Fatalf("the five-hour window must not render at all: %q", strip(out))
+	}
+}
+
+// Synthetic per-harness readings in the shape `st crew --governor --json` emits:
+// codex publishes only seven_day, and agy publishes no window at all yet.
+const stGovernorJSONLanes = `{"version": 1, "governors": {
+  "base": {"signal_lost": false,
+   "windows": {"five_hour": {"published": false, "pct": null, "next": null},
+               "seven_day": {"published": true, "pct": 41, "next": 90}},
+   "effect": "no restriction declared"},
+  "codex": {"signal_lost": false,
+   "windows": {"five_hour": {"published": false, "pct": null, "next": null},
+               "seven_day": {"published": true, "pct": 52, "next": 100}},
+   "effect": "dispatch only P0 and above"},
+  "agy": {"signal_lost": false,
+   "windows": {"five_hour": {"published": false, "pct": null, "next": null},
+               "seven_day": {"published": false, "pct": null, "next": null}},
+   "effect": "no restriction declared"}}}`
+
+func TestEachLaneRendersItsOwnSevenDayBudget(t *testing.T) {
+	cases := map[string]string{
+		"base":  "claude 41%7d",
+		"codex": "codex 52%7d P0+ ONLY",
+		"agy":   "agy ?7d",
+	}
+	for lane, want := range cases {
+		out, ok := renderLaneJSON(stGovernorJSONLanes, lane)
+		if !ok || strip(out) != want {
+			t.Errorf("lane %s: ok=%v got %q, want %q", lane, ok, strip(out), want)
+		}
+	}
+	// The codex floor belongs to codex alone.
+	if out, _ := renderLaneJSON(stGovernorJSONLanes, "base"); contains(out, colRed) {
+		t.Error("the codex tier must not paint the Claude lane red")
+	}
+}
+
+// agy has no seven-day reading yet. It must read as unknown, never as 0%.
+func TestLaneWithoutAReadingIsUnknownNotZero(t *testing.T) {
+	out, _ := renderLaneJSON(stGovernorJSONLanes, "agy")
+	if got := strip(out); got != "agy ?7d" || strings.Contains(got, "%") {
+		t.Fatalf("an unread agy window must read ?7d, never a percentage: %q", got)
+	}
+	if contains(out, colGreen) {
+		t.Fatal("an unread window must not render green: green claims a reading")
+	}
+}
+
+func TestLaneStNeverReportedIsHidden(t *testing.T) {
+	out, ok := renderLaneJSON(stGovernorJSONv1, "agy")
+	if !ok || out != hidden {
+		t.Fatalf("a lane st does not report must hide: ok=%v got %q", ok, out)
+	}
+	if got := renderLaneProse(stGovernorPerLane, "agy"); got != hidden {
+		t.Fatalf("a lane missing from prose must hide: %q", got)
+	}
+	// The legacy single line describes the Claude budget only.
+	if got := renderLaneProse("ok 45/50 24/45", "codex"); got != hidden {
+		t.Fatalf("the legacy line must not be read as codex: %q", got)
+	}
+}
+
+func TestLaneLostIsLoudAndNamed(t *testing.T) {
+	lost := strings.Replace(stGovernorJSONLanes, `"codex": {"signal_lost": false`, `"codex": {"signal_lost": true`, 1)
+	out, _ := renderLaneJSON(lost, "codex")
+	if got := strip(out); !strings.Contains(got, "codex ?") || strings.ContainsAny(got, "0123456789") {
+		t.Fatalf("a lost codex lane must be loud and numberless: %q", got)
+	}
+}
+
+func TestLaneProseFallbackReadsTheNamedLane(t *testing.T) {
+	if got := strip(renderLaneProse(stGovernorPerLane, "codex")); got != "codex 100%7d P0+ ONLY" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLaneSegmentsAreRegistered(t *testing.T) {
+	for name, lane := range map[string]string{"usage": "", "usage-codex": "codex", "usage-agy": "agy"} {
+		seg, ok := Registry[name]
+		if !ok {
+			t.Fatalf("%s is not registered", name)
+		}
+		if seg.Name() != name {
+			t.Errorf("%s: Name() = %q", name, seg.Name())
+		}
+		if u, ok := seg.(Usage); !ok || u.Lane != lane {
+			t.Errorf("%s reads lane %q, want %q", name, u.Lane, lane)
+		}
 	}
 }

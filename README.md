@@ -282,7 +282,7 @@ Color coding: green (<50%), orange (50–79%), red (80%+).
 
 ### shantytown segments
 
-Eight further segments surface state from
+Eleven further segments surface state from
 [shantytown](https://github.com/scbrown/shantytown), a multi-agent workspace manager.
 They shell out to shantytown's `st` CLI.
 
@@ -292,6 +292,9 @@ They shell out to shantytown's `st` CLI.
 | `task` | The item held, with its title | `⚓ ss-1 rework the cache` |
 | `stats` | Activity, files, input/output tokens, prompt-cache hit rate | `Σ 412⚡ 17f in180k out42k cache50%` |
 | `crew` | Busy / total workers | `⚙ 3/9` |
+| `usage` | Claude seven-day budget and any governor tier in force | `claude 41%7d` |
+| `usage-codex` | The same for the Codex lane | `codex 52%7d P0+ ONLY` |
+| `usage-agy` | The same for the agy lane; `?7d` until st publishes a reading | `agy ?7d` |
 | `events` | Undelivered stop events for you | `⚠ 2` |
 | `inbox` | Unread messages | `✉ 1` |
 | `harness` | Non-default agent program (silent at the deployment default) | `agent claude` |
