@@ -30,6 +30,24 @@ const displayMaxAge = 30 * time.Minute
 const displayBudget = 2 * time.Second
 const displayPipeGrace = 100 * time.Millisecond
 
+// The governor read is the only st call the usage segments make, and st needs
+// two to three seconds to answer it because it reads every harness's usage.
+// Under the shared render budget it was killed on every refresh, so the usage
+// segments could only ever read UNKNOWN. It gets its own bound instead. The
+// bar renders asynchronously and the fleet refresh TTL still caps how often
+// this runs, so the longer bound does not make the read more frequent.
+const governorDisplayBudget = 8 * time.Second
+
+// readDeadline is the deadline for one display read.
+func readDeadline(args []string) time.Time {
+	if len(args) >= 2 && args[0] == "crew" && args[1] == "--governor" {
+		if own := time.Now().Add(governorDisplayBudget); own.After(displayDeadline) {
+			return own
+		}
+	}
+	return displayDeadline
+}
+
 var displayDeadline time.Time
 var displaySnapshots bool
 var displayStale, displayUnknown bool
@@ -136,8 +154,8 @@ func displayObserved(args []string, output string, received time.Time) (time.Tim
 
 // Bound just the display reader. Interactive st invocations keep their own
 // timeout policy. Kill the whole group so an st timeout also stops its sd read.
-func displayCommand(bin, dir string, args []string) (string, error) {
-	ctx, cancel := context.WithDeadline(context.Background(), displayDeadline.Add(-displayPipeGrace))
+func displayCommand(bin, dir string, args []string, deadline time.Time) (string, error) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-displayPipeGrace))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
@@ -200,7 +218,8 @@ func runDisplaySnapshot(args []string) (string, error) {
 	}
 	// A previous lookup spent the render budget. Do not record a failed
 	// attempt for a command we cannot start or suppress another session's read.
-	if time.Until(displayDeadline) <= displayPipeGrace {
+	deadline := readDeadline(args)
+	if time.Until(deadline) <= displayPipeGrace {
 		return displayAnswer(value)
 	}
 	// Persist admission BEFORE spawning: crashes and failed refreshes must not
@@ -218,7 +237,7 @@ func runDisplaySnapshot(args []string) (string, error) {
 	if cacheDisabled() || !write() {
 		return unknown()
 	}
-	out, runErr := displayCommand(bin, dir, args)
+	out, runErr := displayCommand(bin, dir, args, deadline)
 	if runErr == nil && (args[0] != "inbox" || inboxCount(out)) {
 		observed, sampleErr := displayObserved(args, out, time.Now())
 		if sampleErr == nil {

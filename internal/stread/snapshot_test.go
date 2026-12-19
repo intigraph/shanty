@@ -402,3 +402,36 @@ func TestDisplaySessionRefreshesAtFifteenSecondIntervals(t *testing.T) {
 		}
 	}
 }
+
+func TestDisplayGovernorReadOutlivesTheRenderBudget(t *testing.T) {
+	_, calls := inboxFixture(t)
+	t.Setenv("SHANTY_TEST_COUNT", "governor")
+	t.Setenv("SHANTY_TEST_SLEEP", "0.6")
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	// A render budget shorter than the read: st's governor answer takes longer
+	// than the shared budget, and must still arrive rather than read UNKNOWN.
+	displayDeadline = time.Now().Add(300 * time.Millisecond)
+	got, err := RunTTL(CacheTTL, "crew", "--governor", "--json")
+	if err != nil || got != "governor" || strings.Contains(MarkDisplaySnapshot(""), "UNKNOWN") {
+		t.Fatalf("governor read was cut off by the render budget: %q %v", got, err)
+	}
+	if callCount(t, calls) != 1 {
+		t.Fatal("governor read did not run exactly once")
+	}
+}
+
+func TestDisplayOtherFleetReadsKeepTheRenderBudget(t *testing.T) {
+	_, _ = inboxFixture(t)
+	t.Setenv("SHANTY_TEST_SLEEP", "0.6")
+	restore := BeginDisplaySnapshots()
+	defer restore()
+	displayDeadline = time.Now().Add(300 * time.Millisecond)
+	start := time.Now()
+	if _, err := RunTTL(CacheTTL, "crew", "--count"); err == nil {
+		t.Fatal("a roster read slower than the render budget must not complete")
+	}
+	if elapsed := time.Since(start); elapsed > 550*time.Millisecond {
+		t.Fatalf("roster read ignored the render budget: %s", elapsed)
+	}
+}
