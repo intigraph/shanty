@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   renders `?7d`, not `0%`; a lane st does not report is hidden.
 
 ### Fixed
+- The usage segments refresh their governor reading every minute instead of
+  every fifteen, so the bar matches `st crew --governor` read in the same
+  minute. Other fleet reads keep the fifteen-minute window.
 - Status snapshot refreshes share a two-second deadline per render. A stalled
   reader leaves the last usable task or inbox count visibly stale.
 - Status snapshots preserve the tend roster producer's original observation

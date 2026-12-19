@@ -22,6 +22,13 @@ const DisplaySnapshotTTL = 300 * time.Second
 // FleetDisplaySnapshotTTL bounds fleet display refreshes, including failures.
 // Observations still become visibly STALE after DisplaySnapshotTTL.
 const FleetDisplaySnapshotTTL = 900 * time.Second
+
+// GovernorDisplaySnapshotTTL bounds governor display refreshes, including
+// failures. The usage segments show the same utilization `st crew --governor`
+// prints, and an operator compares the two side by side, so the bar must not
+// lag the governor by the fifteen minutes the roster reads tolerate. A single
+// lock per key still admits at most one read per minute for each key.
+const GovernorDisplaySnapshotTTL = 60 * time.Second
 const displayMaxAge = 30 * time.Minute
 
 // One budget for all refreshes in this render, including the crew lookup
@@ -34,13 +41,17 @@ const displayPipeGrace = 100 * time.Millisecond
 // two to three seconds to answer it because it reads every harness's usage.
 // Under the shared render budget it was killed on every refresh, so the usage
 // segments could only ever read UNKNOWN. It gets its own bound instead. The
-// bar renders asynchronously and the fleet refresh TTL still caps how often
+// bar renders asynchronously and the governor refresh TTL still caps how often
 // this runs, so the longer bound does not make the read more frequent.
 const governorDisplayBudget = 8 * time.Second
 
 // readDeadline is the deadline for one display read.
+func isGovernorRead(args []string) bool {
+	return len(args) >= 2 && args[0] == "crew" && args[1] == "--governor"
+}
+
 func readDeadline(args []string) time.Time {
-	if len(args) >= 2 && args[0] == "crew" && args[1] == "--governor" {
+	if isGovernorRead(args) {
 		if own := time.Now().Add(governorDisplayBudget); own.After(displayDeadline) {
 			return own
 		}
@@ -91,6 +102,9 @@ func expensiveDisplayRead(args []string) bool {
 }
 
 func displayRefreshTTL(args []string) time.Duration {
+	if isGovernorRead(args) {
+		return GovernorDisplaySnapshotTTL
+	}
 	if len(args) > 0 && args[0] == "crew" {
 		return FleetDisplaySnapshotTTL
 	}
