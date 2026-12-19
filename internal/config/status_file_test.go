@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-var knownStatusSegments = []string{"session", "crewid", "task", "events", "inbox", "crew", "usage", "stats", "harness", "cpu", "mem", "host", "clock", "load", "disk", "anchor"}
+var knownStatusSegments = []string{"session", "crewid", "task", "events", "inbox", "crew", "usage", "usage-codex", "usage-agy", "stats", "harness", "cpu", "mem", "host", "clock", "load", "disk", "anchor"}
 
 func TestPersistentStatusLayout(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")

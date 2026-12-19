@@ -73,7 +73,7 @@ func TestDefaultStatusBarSegments(t *testing.T) {
 	// much budget is left) as opposed to the per-agent ones before them, so they
 	// read as a pair. It is deliberately NOT in perAgentSegments — the Claude
 	// budget belongs to the account, not the pane.
-	expected := []string{"crewid", "task", "events", "inbox", "crew", "usage", "stats",
+	expected := []string{"crewid", "task", "events", "inbox", "crew", "usage", "usage-codex", "usage-agy", "stats",
 		"harness", "cpu", "mem", "host", "clock"}
 	if len(cfg.Right) != len(expected) {
 		t.Errorf("expected Right=%v, got %v", expected, cfg.Right)
